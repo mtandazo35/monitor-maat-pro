@@ -548,6 +548,18 @@ def tenant_detail(request: Request, name: str, user: dict = Depends(current_user
     if not tenant:
         raise HTTPException(404)
     _require_tenant_access(user, tenant)
+    is_admin = user.get("role") == "admin"
+    # Versiones de Kuma: solo las calcula el admin (hacen llamadas a docker) y solo
+    # en esta carga de página (no en el polling). Best-effort.
+    kuma_running = kuma_update_avail = None
+    kuma_versions = {}
+    if is_admin:
+        try:
+            kuma_running = svc.kuma_running_version(name)
+            kuma_update_avail = svc.kuma_update_available(name)
+            kuma_versions = {t: svc.kuma_available_version(t) for t in settings.KUMA_TAGS}
+        except Exception:
+            pass
     return templates.TemplateResponse(
         "tenant.html",
         {
@@ -555,9 +567,12 @@ def tenant_detail(request: Request, name: str, user: dict = Depends(current_user
             "tenant_name": tenant["name"],
             "user": user,
             "flash": _pop_flash(request),
-            "is_admin": user.get("role") == "admin",
+            "is_admin": is_admin,
             "kuma_tag": svc.tenant_kuma_tag(tenant),
             "kuma_image": svc.tenant_kuma_image(tenant),
+            "kuma_running": kuma_running,
+            "kuma_update_available": kuma_update_avail,
+            "kuma_versions": kuma_versions,  # {tag: version disponible}
         },
     )
 
@@ -736,6 +751,25 @@ def kuma_version_tenant(
         events.log("kuma_version_fail", "tenant", actor=user, tenant=tenant,
                    severity="error", details=str(e))
         _flash(request, f"Error cambiando versión de Kuma de {name}: {e}", "error")
+    return RedirectResponse(f"/tenants/{name}", status_code=303)
+
+
+@app.post("/tenants/{name}/kuma-update")
+def kuma_update_tenant(request: Request, name: str, user: dict = Depends(current_admin)):
+    """Actualiza el Kuma de ESTE tenant a la ÚLTIMA versión de su tag (pull + respaldo
+    consistente + recrear solo kuma). No toca openvpn → no corta el VPN. Admin-only
+    (la actualización migra la DB MariaDB del Kuma)."""
+    tenant = svc.get_tenant(name)
+    if not tenant: raise HTTPException(404)
+    try:
+        ok, msg = svc.update_kuma(name)
+        events.log("kuma_updated_tenant", "tenant", actor=user, tenant=tenant,
+                   details=msg[:200], severity="info" if ok else "error", ip=_client_ip(request))
+        _flash(request, msg, "success" if ok else "error")
+    except Exception as e:
+        events.log("kuma_update_tenant_fail", "tenant", actor=user, tenant=tenant,
+                   severity="error", details=str(e))
+        _flash(request, f"Error actualizando Kuma de {name}: {e}", "error")
     return RedirectResponse(f"/tenants/{name}", status_code=303)
 
 

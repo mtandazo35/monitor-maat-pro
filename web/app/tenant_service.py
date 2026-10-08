@@ -347,14 +347,23 @@ def _kuma_backups_dir() -> Path:
 
 
 def backup_kuma(name: str, from_tag: str) -> Optional[Path]:
-    """tar.gz del dir de datos del Kuma, etiquetado con la versión de la que se sale.
-    Devuelve el path del backup, o None si no había datos que respaldar."""
+    """tar.gz CONSISTENTE del dir de datos del Kuma (etiquetado con la versión de la
+    que se sale). Kuma 2.x usa **MariaDB embebido**: se DETIENE el contenedor antes
+    del tar para no copiar un estado a medio escribir (un tar en caliente sale
+    inconsistente y el rollback no sirve). Los callers recrean/arrancan kuma después.
+    Devuelve el path del backup, o None si no había datos o el tar falló."""
     src = _kuma_dir(name)
     if not src.exists() or not any(src.iterdir()):
         return None
+    # Quiesce MariaDB: detener kuma para un backup consistente.
+    _run(["docker", "compose", "-f", str(_compose_file(name)), "stop", "kuma"], check=False)
     ts = time.strftime("%Y%m%d-%H%M%S", time.localtime())
     dest = _kuma_backups_dir() / f"{name}-v{from_tag}-{ts}.tar.gz"
-    _run(["tar", "-czf", str(dest), "-C", str(src.parent), src.name])
+    r = _run(["tar", "--warning=no-file-changed", "-czf", str(dest),
+              "-C", str(src.parent), src.name], check=False)
+    # tar: 0 = ok, 1 = cambios benignos; >1 = error real.
+    if r.returncode > 1 or not dest.exists() or dest.stat().st_size == 0:
+        return None
     return dest
 
 
@@ -424,6 +433,93 @@ def update_all_kuma(tag: Optional[str] = None) -> dict:
         r_ok, r_msg = set_tenant_kuma_tag(tenant["name"], t)
         (ok if r_ok else errors).append(r_msg)
     return {"ok": ok, "errors": errors, "image": f"louislam/uptime-kuma:{t}", "tag": t}
+
+
+# ---- Versiones de Kuma (mostrar qué corre y qué hay disponible) ----
+# Cache de versión por image-id (el id solo cambia al pull/recrear → leer 1 vez).
+_kuma_ver_cache: dict = {}
+_VER_RE = re.compile(r'"version"\s*:\s*"([^"]+)"')
+
+
+def _parse_pkg_version(text: Optional[str]) -> Optional[str]:
+    m = _VER_RE.search(text or "")
+    return m.group(1) if m else None
+
+
+def _image_id(ref: str) -> Optional[str]:
+    r = _run(["docker", "image", "inspect", "-f", "{{.Id}}", ref], check=False)
+    return (r.stdout or "").strip() or None
+
+
+def kuma_available_version(tag: str) -> Optional[str]:
+    """Versión que instalaría `louislam/uptime-kuma:<tag>` tal como está pulleada
+    localmente (lo que se obtiene al recrear). Cacheada por image-id."""
+    ref = f"louislam/uptime-kuma:{tag}"
+    img_id = _image_id(ref)
+    if not img_id:
+        return None
+    if img_id in _kuma_ver_cache:
+        return _kuma_ver_cache[img_id]
+    r = _run(["docker", "run", "--rm", "--entrypoint", "sh", ref,
+              "-c", "grep -m1 '\"version\"' /app/package.json"], check=False)
+    v = _parse_pkg_version(r.stdout)
+    if v:
+        _kuma_ver_cache[img_id] = v
+    return v
+
+
+def kuma_running_version(name: str) -> Optional[str]:
+    """Versión que CORRE ahora en el kuma del tenant. Cacheada por image-id."""
+    c = f"kuma-{name}"
+    r = _run(["docker", "inspect", "-f", "{{.Image}}", c], check=False)
+    img_id = (r.stdout or "").strip()
+    if not img_id:
+        return None
+    if img_id in _kuma_ver_cache:
+        return _kuma_ver_cache[img_id]
+    r = _run(["docker", "exec", c, "sh", "-c",
+              "grep -m1 '\"version\"' /app/package.json"], check=False)
+    v = _parse_pkg_version(r.stdout)
+    if v:
+        _kuma_ver_cache[img_id] = v
+    return v
+
+
+def kuma_update_available(name: str) -> bool:
+    """True si la imagen local del tag del tenant es más nueva que la que corre
+    (p.ej. tras un pull que trajo 2.5.5 y el contenedor sigue en 2.4.0)."""
+    tenant = get_tenant(name)
+    if not tenant:
+        return False
+    tag = tenant_kuma_tag(tenant)
+    run_img = (_run(["docker", "inspect", "-f", "{{.Image}}", f"kuma-{name}"],
+                    check=False).stdout or "").strip()
+    tag_img = _image_id(f"louislam/uptime-kuma:{tag}")
+    return bool(run_img and tag_img and run_img != tag_img)
+
+
+def update_kuma(name: str) -> tuple[bool, str]:
+    """Actualiza el Kuma de ESTE tenant a la ÚLTIMA imagen de su tag: `docker pull`
+    del tag + respaldo CONSISTENTE (detiene kuma) + recrear solo kuma (no toca
+    openvpn → no corta el VPN). Devuelve (ok, mensaje con versión antes→después)."""
+    tenant = get_tenant(name)
+    if not tenant:
+        return False, f"{name}: tenant no encontrado"
+    tag = tenant_kuma_tag(tenant)
+    before = kuma_running_version(name) or "?"
+    pull_kuma_image(tag)  # trae la última del tag desde el registry
+    had_data = _kuma_dir(name).exists() and any(_kuma_dir(name).iterdir())
+    bkp = backup_kuma(name, f"v{tag}")  # detiene kuma + tar consistente
+    if had_data and bkp is None:
+        recreate_kuma(name)  # re-arrancar lo que haya, no dejarlo detenido
+        return False, f"{name}: el respaldo falló (¿disco?). Update abortado, kuma reiniciado."
+    ok, rmsg = recreate_kuma(name)
+    after = kuma_running_version(name) or "?"
+    note = f" · respaldo {bkp.name}" if bkp else ""
+    if not ok:
+        return False, f"{name}: update falló · {rmsg}{note}"
+    same = " (ya estaba al día)" if before == after and before != "?" else ""
+    return True, f"{name}: Kuma {before}→{after} (tag {tag}){same}{note}"
 
 
 def ensure_compose_current(name: str) -> bool:
