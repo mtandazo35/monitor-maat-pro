@@ -346,11 +346,45 @@ def _kuma_backups_dir() -> Path:
     return d
 
 
+def _tag_num(tag: str) -> int:
+    """El tag de Kuma como número, para comparar versiones. Comparar `"2" < "10"`
+    como texto da True y trataría una subida como bajada (= restaurar un respaldo
+    viejo encima de la base buena). Un tag no numérico va al final."""
+    s = _tag_slug(tag)
+    return int(s) if s.isdigit() else 10**6
+
+
+def _tag_slug(tag: str) -> str:
+    """Normaliza el tag para el nombre del respaldo. Un caller que pase `v2` en vez de
+    `2` generaría `-vv2-`, que el glob de `_latest_kuma_backup` (`-v<tag>-`) no
+    encuentra: el respaldo existe en disco y la restauración no da con él. Pasó, así
+    que el nombre lo decide una sola función y tolera las dos formas."""
+    return str(tag).lstrip("vV")
+
+
+def kuma_is_running(name: str) -> bool:
+    """True si el contenedor kuma del tenant está en marcha."""
+    r = _run(["docker", "inspect", "-f", "{{.State.Running}}", f"kuma-{name}"],
+             check=False)
+    return (r.stdout or "").strip() == "true"
+
+
+def _ensure_kuma_running(name: str) -> None:
+    """Deja el kuma del tenant en marcha. `backup_kuma` lo DETIENE para copiarlo en
+    consistencia, así que todo camino que retorne después del respaldo —incluido el
+    que aborta— tiene que pasar por aquí. Si no, el tenant se queda sin monitoreo en
+    silencio y el panel no lo dice."""
+    if not kuma_is_running(name):
+        _run(["docker", "compose", "-f", str(_compose_file(name)), "up", "-d",
+              "kuma"], check=False)
+
+
 def backup_kuma(name: str, from_tag: str) -> Optional[Path]:
     """tar.gz CONSISTENTE del dir de datos del Kuma (etiquetado con la versión de la
     que se sale). Kuma 2.x usa **MariaDB embebido**: se DETIENE el contenedor antes
     del tar para no copiar un estado a medio escribir (un tar en caliente sale
-    inconsistente y el rollback no sirve). Los callers recrean/arrancan kuma después.
+    inconsistente y el rollback no sirve). **El caller es responsable de volver a
+    arrancarlo** (`_ensure_kuma_running`), también si aborta.
     Devuelve el path del backup, o None si no había datos o el tar falló."""
     src = _kuma_dir(name)
     if not src.exists() or not any(src.iterdir()):
@@ -358,7 +392,7 @@ def backup_kuma(name: str, from_tag: str) -> Optional[Path]:
     # Quiesce MariaDB: detener kuma para un backup consistente.
     _run(["docker", "compose", "-f", str(_compose_file(name)), "stop", "kuma"], check=False)
     ts = time.strftime("%Y%m%d-%H%M%S", time.localtime())
-    dest = _kuma_backups_dir() / f"{name}-v{from_tag}-{ts}.tar.gz"
+    dest = _kuma_backups_dir() / f"{name}-v{_tag_slug(from_tag)}-{ts}.tar.gz"
     r = _run(["tar", "--warning=no-file-changed", "-czf", str(dest),
               "-C", str(src.parent), src.name], check=False)
     # tar: 0 = ok, 1 = cambios benignos; >1 = error real.
@@ -368,19 +402,52 @@ def backup_kuma(name: str, from_tag: str) -> Optional[Path]:
 
 
 def _latest_kuma_backup(name: str, tag: str) -> Optional[Path]:
-    """El backup más reciente del tenant tomado ESTANDO en la versión `tag`."""
-    cands = sorted(_kuma_backups_dir().glob(f"{name}-v{tag}-*.tar.gz"))
+    """El backup más reciente del tenant tomado ESTANDO en la versión `tag`.
+    Usa el MISMO `_tag_slug` que escribe el nombre: si los dos lados no normalizan
+    igual, el respaldo queda huérfano en disco y la vuelta atrás no existe."""
+    cands = sorted(_kuma_backups_dir().glob(f"{name}-v{_tag_slug(tag)}-*.tar.gz"))
     return cands[-1] if cands else None
 
 
-def _restore_kuma(name: str, backup: Path) -> None:
-    """Detiene kuma, vacía el dir de datos y restaura el tar.gz."""
-    path = _compose_file(name)
-    _run(["docker", "compose", "-f", str(path), "stop", "kuma"], check=False)
+def _restore_kuma(name: str, backup: Path) -> tuple[bool, str]:
+    """Restaura el tar.gz sobre el dir de datos del Kuma **sin destruir nada hasta
+    saber que se puede**. Antes hacía `rmtree` del dir y luego extraía con `check`:
+    con un tar truncado los datos ya estaban borrados, la excepción escapaba sin
+    capturar (500 en el panel) y el kuma quedaba detenido. Pérdida de datos en el
+    camino que existe justamente para no perderlos.
+    Ahora extrae a un dir aparte y solo intercambia si salió entero.
+    Devuelve (ok, mensaje); si falla, los datos actuales siguen intactos."""
+    _run(["docker", "compose", "-f", str(_compose_file(name)), "stop", "kuma"],
+         check=False)
     dst = _kuma_dir(name)
-    shutil.rmtree(dst, ignore_errors=True)
-    dst.mkdir(parents=True, exist_ok=True)
-    _run(["tar", "-xzf", str(backup), "-C", str(dst.parent)])
+    ts = time.strftime("%Y%m%d-%H%M%S", time.localtime())
+    staging = dst.parent / f".restore-{ts}"
+    previo = dst.parent / f".previo-{ts}"
+    for d in (staging, previo):
+        shutil.rmtree(d, ignore_errors=True)
+    staging.mkdir(parents=True, exist_ok=True)
+
+    r = _run(["tar", "-xzf", str(backup), "-C", str(staging)], check=False)
+    extraido = staging / dst.name
+    if r.returncode != 0 or not extraido.exists() or not any(extraido.iterdir()):
+        shutil.rmtree(staging, ignore_errors=True)
+        return False, (f"el respaldo {backup.name} no se pudo extraer "
+                       f"(¿truncado o ilegible?); los datos actuales no se tocaron")
+
+    # Intercambio: el dir bueno solo se retira cuando ya hay uno completo que poner.
+    try:
+        if dst.exists():
+            dst.rename(previo)
+        extraido.rename(dst)
+    except OSError as e:
+        if not dst.exists() and previo.exists():
+            previo.rename(dst)          # deshacer: devolver los datos originales
+        shutil.rmtree(staging, ignore_errors=True)
+        return False, f"no pude intercambiar el dir de datos ({e}); nada se perdió"
+
+    for d in (staging, previo):
+        shutil.rmtree(d, ignore_errors=True)
+    return True, f"restaurado {backup.name}"
 
 
 def set_tenant_kuma_tag(name: str, new_tag: str) -> tuple[bool, str]:
@@ -397,37 +464,73 @@ def set_tenant_kuma_tag(name: str, new_tag: str) -> tuple[bool, str]:
         return False, f"{name}: tenant no encontrado"
     cur = tenant_kuma_tag(tenant)
 
-    # Respaldo del estado actual (para poder volver a ESTA versión luego).
+    # Respaldo del estado actual (para poder volver a ESTA versión luego). Va ANTES
+    # del pull a propósito: una vez traída la imagen nueva, el tag local ya apunta a
+    # ella y cualquier recreación —incluida la de un camino que aborta— arrancaría
+    # con la versión nueva.
+    had_data = _kuma_dir(name).exists() and any(_kuma_dir(name).iterdir())
     bkp = backup_kuma(name, cur)
+    if had_data and bkp is None:
+        _ensure_kuma_running(name)
+        return False, (
+            f"{name}: el respaldo de la versión {cur} falló (¿disco?). Cambio a "
+            f"{new_tag} abortado y kuma reiniciado sin tocar. Subir a 2.x migra la "
+            f"base en un solo sentido: sin respaldo no hay vuelta atrás.")
     note = f" (respaldo {bkp.name})" if bkp else ""
 
-    downgrading = new_tag < cur
+    # Comparación numérica: con "1"/"2" el `<` de texto acierta por casualidad, pero
+    # el día que exista un tag "10" lo trataría como una bajada.
+    downgrading = _tag_num(new_tag) < _tag_num(cur)
     if downgrading:
         restore = _latest_kuma_backup(name, new_tag)
         if not restore:
+            _ensure_kuma_running(name)
             return False, (
                 f"{name}: no hay respaldo de la versión {new_tag} (este Kuma nunca "
                 f"estuvo en {new_tag} o se respaldó antes de existir). Bajar ahora "
                 f"rompería la base ya migrada por la {cur}. Se dejó un respaldo de la "
-                f"{cur}{note}; para usar {new_tag} habría que empezar el Kuma limpio.")
-        _restore_kuma(name, restore)
-        note += f" · restaurado {restore.name}"
+                f"{cur}{note} y kuma sigue en marcha; para usar {new_tag} habría que "
+                f"empezar el Kuma limpio.")
+        rok, rmsg = _restore_kuma(name, restore)
+        if not rok:
+            _ensure_kuma_running(name)
+            return False, (f"{name}: {rmsg}. Cambio a {new_tag} abortado y kuma "
+                           f"reiniciado con sus datos.{note}")
+        note += f" · {rmsg}"
 
-    # Persistir la versión del tenant y recrear con la imagen nueva.
+    # Ya hay respaldo (y, si bajaba, datos restaurados): ahora sí la imagen destino.
+    pok, pmsg = pull_kuma_image(new_tag)
+    if not pok:
+        _ensure_kuma_running(name)
+        return False, (f"{name}: no pude traer la imagen de la versión {new_tag} "
+                       f"({pmsg}). Cambio abortado; kuma sigue en la {cur}.{note}")
+
+    # El tag se escribe ANTES de recrear porque `recreate_kuma` re-renderiza el compose
+    # leyendo esta columna: no es solo lo que muestra el panel, es la entrada del
+    # mecanismo. Pero si la recreación falla se revierte, para que el panel no anuncie
+    # una versión que no está corriendo.
+    previo_tag = tenant.get("kuma_tag")      # valor crudo (puede ser NULL = global)
     with connect() as con:
         con.execute("UPDATE tenants SET kuma_tag = ? WHERE name = ?", (new_tag, name))
-    pull_kuma_image(new_tag)
     ok, msg = recreate_kuma(name)
-    verb = "bajado" if downgrading else ("subido" if new_tag > cur else "recreado")
-    return ok, (f"{name}: Kuma {verb} {cur}→{new_tag}{note} · {msg}" if ok
-                else f"{name}: cambio a {new_tag} falló · {msg}")
+    if not ok:
+        with connect() as con:
+            con.execute("UPDATE tenants SET kuma_tag = ? WHERE name = ?",
+                        (previo_tag, name))
+        _ensure_kuma_running(name)
+        return False, f"{name}: cambio a {new_tag} falló · {msg}{note}"
+    verb = ("bajado" if downgrading else
+            "subido" if _tag_num(new_tag) > _tag_num(cur) else "recreado")
+    return True, f"{name}: Kuma {verb} {cur}→{new_tag}{note} · {msg}"
 
 
 def update_all_kuma(tag: Optional[str] = None) -> dict:
     """Lleva TODOS los tenants a una versión (default: global). Reusa la lógica segura
     por-tenant (respaldo + restore al bajar). Best-effort: acumula ok/errores."""
     t = tag if tag in settings_service.KUMA_TAGS else settings_service.get_kuma_tag()
-    pull_kuma_image(t)
+    # Sin pull aquí: lo hace `set_tenant_kuma_tag` DESPUÉS de respaldar cada tenant.
+    # Un pull adelantado dejaría el tag local apuntando a la imagen nueva para todos,
+    # y el tenant cuyo respaldo falle se recrearía con ella pese a abortar.
     ok, errors = [], []
     for tenant in list_tenants():
         r_ok, r_msg = set_tenant_kuma_tag(tenant["name"], t)
@@ -507,13 +610,19 @@ def update_kuma(name: str) -> tuple[bool, str]:
         return False, f"{name}: tenant no encontrado"
     tag = tenant_kuma_tag(tenant)
     before = kuma_running_version(name) or "?"
-    pull_kuma_image(tag)  # trae la última del tag desde el registry
+    # Respaldo ANTES del pull. Al revés, el tag local ya apunta a la imagen nueva y
+    # el "update abortado" de abajo recreaba igualmente con ella: el mensaje decía
+    # que no había pasado nada y el contenedor volvía con otra versión y sin respaldo.
     had_data = _kuma_dir(name).exists() and any(_kuma_dir(name).iterdir())
-    bkp = backup_kuma(name, f"v{tag}")  # detiene kuma + tar consistente
+    bkp = backup_kuma(name, tag)  # detiene kuma + tar consistente
     if had_data and bkp is None:
-        recreate_kuma(name)  # re-arrancar lo que haya, no dejarlo detenido
-        return False, f"{name}: el respaldo falló (¿disco?). Update abortado, kuma reiniciado."
+        _ensure_kuma_running(name)  # sigue en la imagen de antes: no se pulleó nada
+        return False, (f"{name}: el respaldo falló (¿disco?). Update abortado; kuma "
+                       f"reiniciado en la versión que ya corría.")
+    pull_kuma_image(tag)  # trae la última del tag desde el registry
     ok, rmsg = recreate_kuma(name)
+    if not ok:
+        _ensure_kuma_running(name)
     after = kuma_running_version(name) or "?"
     note = f" · respaldo {bkp.name}" if bkp else ""
     if not ok:
