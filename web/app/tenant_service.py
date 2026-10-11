@@ -464,6 +464,21 @@ def set_tenant_kuma_tag(name: str, new_tag: str) -> tuple[bool, str]:
         return False, f"{name}: tenant no encontrado"
     cur = tenant_kuma_tag(tenant)
 
+    # Comparación numérica: con "1"/"2" el `<` de texto acierta por casualidad, pero
+    # el día que exista un tag "10" lo trataría como una bajada.
+    downgrading = _tag_num(new_tag) < _tag_num(cur)
+
+    # La precondición de bajar se comprueba ANTES de tocar nada: no se detiene un
+    # servicio en marcha para después negarse. (Bajar exige un respaldo tomado
+    # estando en la versión destino: la vieja no abre una base ya migrada.)
+    restore = _latest_kuma_backup(name, new_tag) if downgrading else None
+    if downgrading and not restore:
+        return False, (
+            f"{name}: no hay respaldo de la versión {new_tag} (este Kuma nunca "
+            f"estuvo en {new_tag} o se respaldó antes de existir). Bajar ahora "
+            f"rompería la base ya migrada por la {cur}. No se tocó nada y kuma "
+            f"sigue en marcha; para usar {new_tag} habría que empezar el Kuma limpio.")
+
     # Respaldo del estado actual (para poder volver a ESTA versión luego). Va ANTES
     # del pull a propósito: una vez traída la imagen nueva, el tag local ya apunta a
     # ella y cualquier recreación —incluida la de un camino que aborta— arrancaría
@@ -478,19 +493,7 @@ def set_tenant_kuma_tag(name: str, new_tag: str) -> tuple[bool, str]:
             f"base en un solo sentido: sin respaldo no hay vuelta atrás.")
     note = f" (respaldo {bkp.name})" if bkp else ""
 
-    # Comparación numérica: con "1"/"2" el `<` de texto acierta por casualidad, pero
-    # el día que exista un tag "10" lo trataría como una bajada.
-    downgrading = _tag_num(new_tag) < _tag_num(cur)
     if downgrading:
-        restore = _latest_kuma_backup(name, new_tag)
-        if not restore:
-            _ensure_kuma_running(name)
-            return False, (
-                f"{name}: no hay respaldo de la versión {new_tag} (este Kuma nunca "
-                f"estuvo en {new_tag} o se respaldó antes de existir). Bajar ahora "
-                f"rompería la base ya migrada por la {cur}. Se dejó un respaldo de la "
-                f"{cur}{note} y kuma sigue en marcha; para usar {new_tag} habría que "
-                f"empezar el Kuma limpio.")
         rok, rmsg = _restore_kuma(name, restore)
         if not rok:
             _ensure_kuma_running(name)

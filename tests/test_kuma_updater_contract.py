@@ -116,6 +116,25 @@ def test_bajar_de_version_sin_respaldo_de_destino_no_deja_el_kuma_detenido(
     )
 
 
+def test_bajar_sin_respaldo_de_destino_ni_siquiera_detiene_el_kuma(montar_tenant):
+    """Criterio de cierre del usuario: "rechazar downgrade sin backup destino ANTES
+    de detener servicio". No basta con volver a arrancarlo: no se para un servicio
+    en marcha para despues negarse. La precondicion se comprueba primero."""
+    t = montar_tenant(kuma_tag="2")
+
+    ok, msg = ts.set_tenant_kuma_tag(t.name, "1")
+
+    assert ok is False, f"sin respaldo de la 1 no se puede bajar: {msg}"
+    paradas = [c for c in t.docker.commands
+               if "stop" in c and "kuma" in c]
+    assert paradas == [], (
+        f"se detuvo el kuma para luego rechazar el cambio: {paradas}"
+    )
+    assert respaldos(t.name) == [], (
+        "no deberia haberse tomado ningun respaldo en un camino que se niega"
+    )
+
+
 # ---------------------------------------------------------------------------
 # 4. Subir de version sin respaldo valido tampoco vale.
 # ---------------------------------------------------------------------------
