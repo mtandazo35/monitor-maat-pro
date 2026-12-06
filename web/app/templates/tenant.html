@@ -155,11 +155,11 @@
     <div v-if="loading" class="tbl-wrap desktop-only">
       <table class="tbl">
         <thead>
-          <tr><th>Usuario</th><th>Clave</th><th>IP VPN</th><th>Redes cliente</th><th>Conectar</th><th></th></tr>
+          <tr><th>Usuario</th><th>Clave</th><th>IP VPN</th><th>Redes cliente</th><th>Descripción</th><th>Conectar</th><th></th></tr>
         </thead>
         <tbody>
           <tr v-for="n in 2" :key="n">
-            <td v-for="c in 6" :key="c"><span class="sk-inline" style="min-width:5em"></span></td>
+            <td v-for="c in 7" :key="c"><span class="sk-inline" style="min-width:5em"></span></td>
           </tr>
         </tbody>
       </table>
@@ -171,7 +171,7 @@
           <thead>
             <tr>
               <th>Usuario</th><th>Clave</th><th>IP VPN</th>
-              <th>Redes cliente</th><th>Conectar</th><th></th>
+              <th>Redes cliente</th><th>Descripción</th><th>Conectar</th><th></th>
             </tr>
           </thead>
           <tbody>
@@ -198,11 +198,39 @@
                             @submit="confirmNet($event, n.cidr)">
                         <button type="submit" class="btn-x" title="Eliminar red">×</button>
                       </form>
+                      <span class="net-desc">
+                        <form v-if="editDesc['n'+n.id]"
+                              :action="'/tenants/' + tenantName + '/users/' + u.id + '/networks/' + n.id + '/description'"
+                              method="post" class="desc-form">
+                          <input name="description" :value="n.description || ''" maxlength="120"
+                                 placeholder="Descripción" class="desc-input" autocomplete="off">
+                          <button type="submit" class="btn small primary">✓</button>
+                        </form>
+                        <template v-else>
+                          <span v-if="n.description" class="desc-text muted" title="Editar"
+                                @click="toggleDesc('n'+n.id)" v-text="'— ' + n.description"></span>
+                          <button v-else type="button" class="btn-link small" @click="toggleDesc('n'+n.id)">+ descripción</button>
+                        </template>
+                      </span>
                     </li>
                   </ul>
                   <span v-else class="muted">—</span>
                   <button type="button" class="btn small" @click="openNetModal(u)">+ Red</button>
                 </div>
+              </td>
+              <td class="desc-cell">
+                <form v-if="editDesc['u'+u.id]"
+                      :action="'/tenants/' + tenantName + '/users/' + u.id + '/description'"
+                      method="post" class="desc-form">
+                  <input name="description" :value="u.description || ''" maxlength="120"
+                         placeholder="Descripción" class="desc-input" autocomplete="off">
+                  <button type="submit" class="btn small primary">✓</button>
+                </form>
+                <template v-else>
+                  <span v-if="u.description" class="desc-text" title="Editar"
+                        @click="toggleDesc('u'+u.id)" v-text="u.description"></span>
+                  <button v-else type="button" class="btn-link" @click="toggleDesc('u'+u.id)">+ descripción</button>
+                </template>
               </td>
               <td class="mk-cell">
                 <details v-for="(snippet, key) in u.mikrotik" :key="key" class="mk-ver">
@@ -264,11 +292,40 @@
                           method="post" class="inline" @submit="confirmNet($event, n.cidr)">
                       <button type="submit" class="btn-x" title="Eliminar red">×</button>
                     </form>
+                    <span class="net-desc">
+                      <form v-if="editDesc['n'+n.id]"
+                            :action="'/tenants/' + tenantName + '/users/' + u.id + '/networks/' + n.id + '/description'"
+                            method="post" class="desc-form">
+                        <input name="description" :value="n.description || ''" maxlength="120"
+                               placeholder="Descripción" class="desc-input" autocomplete="off">
+                        <button type="submit" class="btn small primary">✓</button>
+                      </form>
+                      <template v-else>
+                        <span v-if="n.description" class="desc-text muted" title="Editar"
+                              @click="toggleDesc('n'+n.id)" v-text="'— ' + n.description"></span>
+                        <button v-else type="button" class="btn-link small" @click="toggleDesc('n'+n.id)">+ descripción</button>
+                      </template>
+                    </span>
                   </li>
                 </ul>
                 <span v-else class="muted">—</span>
                 <button type="button" class="btn small" @click="openNetModal(u)">+ Red</button>
               </div>
+            </dd>
+            <dt>Descripción</dt>
+            <dd>
+              <form v-if="editDesc['u'+u.id]"
+                    :action="'/tenants/' + tenantName + '/users/' + u.id + '/description'"
+                    method="post" class="desc-form">
+                <input name="description" :value="u.description || ''" maxlength="120"
+                       placeholder="Descripción" class="desc-input" autocomplete="off">
+                <button type="submit" class="btn small primary">✓</button>
+              </form>
+              <template v-else>
+                <span v-if="u.description" class="desc-text" title="Editar"
+                      @click="toggleDesc('u'+u.id)" v-text="u.description"></span>
+                <button v-else type="button" class="btn-link" @click="toggleDesc('u'+u.id)">+ descripción</button>
+              </template>
             </dd>
           </dl>
           <details class="mk-details">
@@ -363,6 +420,8 @@ window.addEventListener('DOMContentLoaded', () => {
       const netModal = ref(null);
 
       const cidrs = ref(['']);
+      const editDesc = ref({});
+      function toggleDesc(key) { editDesc.value[key] = !editDesc.value[key]; }
       function openNetModal(u) {
         netModal.value = u;
         cidrs.value = [''];
@@ -440,7 +499,7 @@ window.addEventListener('DOMContentLoaded', () => {
         if (inflight) inflight.abort();
       });
 
-      return { loading, error, role, tenantName, tenant, users, netModal, cidrs, addCidrField, openNetModal, closeNetModal, confirmUser, confirmNet, confirmDelete, copy };
+      return { loading, error, role, tenantName, tenant, users, netModal, cidrs, editDesc, toggleDesc, addCidrField, openNetModal, closeNetModal, confirmUser, confirmNet, confirmDelete, copy };
     },
     delimiters: ['[[', ']]'],
   }).mount('#tenant-app');
@@ -451,6 +510,13 @@ window.addEventListener('DOMContentLoaded', () => {
   [v-cloak] { visibility: hidden; }
   .nets-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .nets-row .nets { margin: 0; }
+  .desc-cell { max-width: 16em; }
+  .desc-text { cursor: pointer; border-bottom: 1px dotted #999; }
+  .desc-form { display: inline-flex; gap: 4px; align-items: center; }
+  .desc-input { width: 11em; margin: 0; padding: 2px 6px; font-size: .85em; }
+  .btn-link { background: none; border: 0; color: #2563eb; cursor: pointer; padding: 0; font-size: .85em; }
+  .btn-link.small { font-size: .78em; }
+  .net-desc { margin-left: 6px; }
 
   /* Indicador de conexión del usuario VPN (verde=conectado / rojo=caído) */
   .conn-dot {
