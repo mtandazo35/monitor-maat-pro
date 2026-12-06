@@ -46,3 +46,4 @@ Thumbs.db
 
 # Docker (logs locales si los hubiera)
 docker-compose.override.yml
+.pytest-tmp/
