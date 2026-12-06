@@ -137,6 +137,7 @@
     <div class="row between">
       <h2>Usuarios VPN</h2>
       <div class="row" style="gap:8px">
+        <button v-if="sortKey" type="button" class="btn small" @click="clearSort">↕ Orden manual</button>
         <form :action="'/tenants/' + tenantName + '/users/new'" method="post" class="inline">
           <input type="hidden" name="proto" value="openvpn">
           <button class="btn primary">+ OpenVPN</button>
@@ -155,11 +156,11 @@
     <div v-if="loading" class="tbl-wrap desktop-only">
       <table class="tbl">
         <thead>
-          <tr><th>Usuario</th><th>Clave</th><th>IP VPN</th><th>Redes cliente</th><th>Descripción</th><th>Conectar</th><th></th></tr>
+          <tr><th class="drag-th"></th><th>Usuario</th><th>Clave</th><th>IP VPN</th><th>Redes cliente</th><th>Descripción</th><th>Conectar</th><th></th></tr>
         </thead>
         <tbody>
           <tr v-for="n in 2" :key="n">
-            <td v-for="c in 7" :key="c"><span class="sk-inline" style="min-width:5em"></span></td>
+            <td v-for="c in 8" :key="c"><span class="sk-inline" style="min-width:5em"></span></td>
           </tr>
         </tbody>
       </table>
@@ -170,12 +171,21 @@
         <table class="tbl">
           <thead>
             <tr>
-              <th>Usuario</th><th>Clave</th><th>IP VPN</th>
-              <th>Redes cliente</th><th>Descripción</th><th>Conectar</th><th></th>
+              <th class="drag-th"></th>
+              <th class="sortable" @click="sortBy('username')">Usuario<span v-text="sortArrow('username')"></span></th>
+              <th>Clave</th>
+              <th class="sortable" @click="sortBy('ip')">IP VPN<span v-text="sortArrow('ip')"></span></th>
+              <th>Redes cliente</th>
+              <th class="sortable" @click="sortBy('description')">Descripción<span v-text="sortArrow('description')"></span></th>
+              <th>Conectar</th><th></th>
             </tr>
           </thead>
           <tbody>
-            <tr v-for="u in users" :key="u.id">
+            <tr v-for="(u, i) in displayUsers" :key="u.id"
+                :draggable="!sortKey" @dragstart="onDragStart(i, $event)"
+                @dragover="onDragOver" @drop="onDrop(i)"
+                :class="{ 'row-draggable': !sortKey }">
+              <td class="drag-handle" :title="sortKey ? 'Quitá el orden por columna para arrastrar' : 'Arrastrá para reordenar'">⠿</td>
               <td>
                 <span class="conn-dot" :class="u.connected ? 'conn-up' : 'conn-down'"
                       :title="u.connected ? 'Conectado' : 'Desconectado'"></span>
@@ -261,8 +271,11 @@
       </div>
 
       <div class="mobile-only user-cards">
-        <article v-for="u in users" :key="u.id" class="user-card">
+        <article v-for="(u, i) in displayUsers" :key="u.id" class="user-card"
+                 :draggable="!sortKey" @dragstart="onDragStart(i, $event)"
+                 @dragover="onDragOver" @drop="onDrop(i)">
           <div class="user-card-head">
+            <span class="drag-handle" title="Arrastrá para reordenar">⠿</span>
             <span>
               <span class="conn-dot" :class="u.connected ? 'conn-up' : 'conn-down'"
                     :title="u.connected ? 'Conectado' : 'Desconectado'"></span>
@@ -409,7 +422,7 @@ window.addEventListener('DOMContentLoaded', () => {
   const role = root.dataset.role;
   const REFRESH_MS = 5000;
 
-  const { createApp, ref, onMounted, onBeforeUnmount } = Vue;
+  const { createApp, ref, computed, onMounted, onBeforeUnmount } = Vue;
 
   createApp({
     setup() {
@@ -422,6 +435,46 @@ window.addEventListener('DOMContentLoaded', () => {
       const cidrs = ref(['']);
       const editDesc = ref({});
       function toggleDesc(key) { editDesc.value[key] = !editDesc.value[key]; }
+      const sortKey = ref(null);
+      const sortDir = ref(1);
+      const dragging = ref(false);
+      let dragFrom = -1;
+      const displayUsers = computed(() => {
+        if (!sortKey.value) return users.value;
+        const k = sortKey.value, d = sortDir.value;
+        return [...users.value].sort((a, b) => {
+          const va = (a[k] ?? '').toString().toLowerCase();
+          const vb = (b[k] ?? '').toString().toLowerCase();
+          return va < vb ? -d : va > vb ? d : 0;
+        });
+      });
+      function sortBy(k) {
+        if (sortKey.value === k) sortDir.value = -sortDir.value;
+        else { sortKey.value = k; sortDir.value = 1; }
+      }
+      function clearSort() { sortKey.value = null; }
+      function sortArrow(k) { return sortKey.value === k ? (sortDir.value === 1 ? ' ▲' : ' ▼') : ''; }
+      function onDragStart(i, ev) {
+        if (sortKey.value) { ev.preventDefault(); return; }
+        dragging.value = true; dragFrom = i;
+        if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move';
+      }
+      function onDragOver(ev) { ev.preventDefault(); }
+      async function onDrop(i) {
+        if (dragFrom < 0 || dragFrom === i) { dragging.value = false; return; }
+        const arr = users.value.slice();
+        const moved = arr.splice(dragFrom, 1)[0];
+        arr.splice(i, 0, moved);
+        users.value = arr;
+        dragFrom = -1; dragging.value = false;
+        try {
+          await fetch('/tenants/' + encodeURIComponent(tenantName) + '/users/reorder', {
+            method: 'POST', credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ order: users.value.map(u => u.id) }),
+          });
+        } catch (e) {}
+      }
       function openNetModal(u) {
         netModal.value = u;
         cidrs.value = [''];
@@ -442,6 +495,7 @@ window.addEventListener('DOMContentLoaded', () => {
 
       async function fetchData() {
         if (document.hidden) return;
+        if (dragging.value) return;
         if (inflight) inflight.abort();
         inflight = new AbortController();
         try {
@@ -499,7 +553,7 @@ window.addEventListener('DOMContentLoaded', () => {
         if (inflight) inflight.abort();
       });
 
-      return { loading, error, role, tenantName, tenant, users, netModal, cidrs, editDesc, toggleDesc, addCidrField, openNetModal, closeNetModal, confirmUser, confirmNet, confirmDelete, copy };
+      return { loading, error, role, tenantName, tenant, users, netModal, cidrs, editDesc, toggleDesc, sortKey, sortDir, displayUsers, sortBy, clearSort, sortArrow, dragging, onDragStart, onDragOver, onDrop, addCidrField, openNetModal, closeNetModal, confirmUser, confirmNet, confirmDelete, copy };
     },
     delimiters: ['[[', ']]'],
   }).mount('#tenant-app');
@@ -511,6 +565,11 @@ window.addEventListener('DOMContentLoaded', () => {
   .nets-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .nets-row .nets { margin: 0; }
   .desc-cell { max-width: 16em; }
+  .sortable { cursor: pointer; user-select: none; }
+  .drag-handle { cursor: grab; color: #9ca3af; padding: 0 4px; }
+  .drag-th { width: 1.5em; }
+  .row-draggable { cursor: grab; }
+  tr.row-draggable:active { cursor: grabbing; }
   .desc-text { cursor: pointer; border-bottom: 1px dotted #999; }
   .desc-form { display: inline-flex; gap: 4px; align-items: center; }
   .desc-input { width: 11em; margin: 0; padding: 2px 6px; font-size: .85em; }
