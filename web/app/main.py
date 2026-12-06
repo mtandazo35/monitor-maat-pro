@@ -713,6 +713,45 @@ def delete_network(
     return RedirectResponse(f"/tenants/{name}", status_code=303)
 
 
+@app.post("/tenants/{name}/users/{user_id}/description")
+def set_user_description(
+    request: Request,
+    name: str,
+    user_id: int,
+    description: str = Form(""),
+    user: dict = Depends(current_user),
+):
+    tenant = svc.get_tenant(name)
+    if not tenant:
+        raise HTTPException(404)
+    _require_tenant_access(user, tenant)
+    svc.set_vpn_user_description(user_id, description)
+    events.log("vpn_user_description_set", "network", actor=user, tenant=tenant,
+               details=f"vpn_user_id={user_id}", ip=_client_ip(request))
+    _flash(request, "Descripción guardada.", "success")
+    return RedirectResponse(f"/tenants/{name}", status_code=303)
+
+
+@app.post("/tenants/{name}/users/{user_id}/networks/{net_id}/description")
+def set_network_description(
+    request: Request,
+    name: str,
+    user_id: int,
+    net_id: int,
+    description: str = Form(""),
+    user: dict = Depends(current_user),
+):
+    tenant = svc.get_tenant(name)
+    if not tenant:
+        raise HTTPException(404)
+    _require_tenant_access(user, tenant)
+    svc.set_network_description(net_id, description)
+    events.log("network_description_set", "network", actor=user, tenant=tenant,
+               details=f"net_id={net_id} vpn_user_id={user_id}", ip=_client_ip(request))
+    _flash(request, "Descripción guardada.", "success")
+    return RedirectResponse(f"/tenants/{name}", status_code=303)
+
+
 @app.post("/tenants/{name}/restart")
 def restart_tenant(request: Request, name: str, user: dict = Depends(current_user)):
     tenant = svc.get_tenant(name)

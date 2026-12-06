@@ -171,9 +171,14 @@ def init_db() -> None:
             con.execute(
                 "ALTER TABLE vpn_users ADD COLUMN proto TEXT NOT NULL DEFAULT 'openvpn'"
             )
+        if "description" not in vucols:
+            con.execute("ALTER TABLE vpn_users ADD COLUMN description TEXT")
         for col in ("wg_priv", "wg_pub", "wg_psk"):
             if col not in vucols:
                 con.execute(f"ALTER TABLE vpn_users ADD COLUMN {col} TEXT")
+        vncols = [r[1] for r in con.execute("PRAGMA table_info(vpn_networks)").fetchall()]
+        if "description" not in vncols:
+            con.execute("ALTER TABLE vpn_networks ADD COLUMN description TEXT")
 
         # Migración: agregar email + must_change_password a users existentes
         ucols = [r[1] for r in con.execute("PRAGMA table_info(users)").fetchall()]

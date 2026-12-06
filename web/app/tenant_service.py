@@ -1133,6 +1133,24 @@ def get_network(network_id: int) -> Optional[dict]:
     return dict(row) if row else None
 
 
+def set_vpn_user_description(user_id: int, description: str) -> None:
+    """Guarda/actualiza la descripción (etiqueta libre) de un usuario VPN."""
+    with connect() as con:
+        con.execute(
+            "UPDATE vpn_users SET description = ? WHERE id = ?",
+            ((description or "").strip() or None, user_id),
+        )
+
+
+def set_network_description(network_id: int, description: str) -> None:
+    """Guarda/actualiza la descripción de una red cliente (CIDR)."""
+    with connect() as con:
+        con.execute(
+            "UPDATE vpn_networks SET description = ? WHERE id = ?",
+            ((description or "").strip() or None, network_id),
+        )
+
+
 def _rebuild_user_ccd(tenant: dict, user: dict) -> None:
     """Regenera el CCD del usuario desde la DB (ifconfig-push + iroutes)."""
     ccd = _tenant_dir(tenant["name"]) / "openvpn" / "UptimeKuma" / user["username"]
