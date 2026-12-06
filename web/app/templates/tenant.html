@@ -167,17 +167,22 @@
     </div>
 
     <template v-if="!loading && users.length > 0">
+      <button type="button" class="btn small" @click="resetColOrder">↔ Restablecer columnas</button>
       <div class="desktop-only tbl-wrap">
         <table class="tbl">
           <thead>
             <tr>
               <th class="drag-th"></th>
-              <th class="sortable" @click="sortBy('username')">Usuario<span v-text="sortArrow('username')"></span></th>
-              <th>Clave</th>
-              <th class="sortable" @click="sortBy('ip')">IP VPN<span v-text="sortArrow('ip')"></span></th>
-              <th>Redes cliente</th>
-              <th class="sortable" @click="sortBy('description')">Descripción<span v-text="sortArrow('description')"></span></th>
-              <th>Conectar</th><th></th>
+              <th v-for="col in orderedCols" :key="col.id"
+                  class="col-draggable" :class="{ sortable: col.sort }"
+                  draggable="true"
+                  @dragstart="onColDragStart(col.id, $event)"
+                  @dragover="onColDragOver" @drop="onColDrop(col.id)"
+                  @click="col.sort && sortBy(col.sort)">
+                <span class="col-grip" title="Arrastrá para mover la columna">⋮⋮</span>
+                <span v-text="col.label"></span><span v-if="col.sort" v-text="sortArrow(col.sort)"></span>
+              </th>
+              <th></th>
             </tr>
           </thead>
           <tbody>
@@ -186,19 +191,22 @@
                 @dragover="onDragOver" @drop="onDrop(i)"
                 :class="{ 'row-draggable': !sortKey }">
               <td class="drag-handle" :title="sortKey ? 'Quitá el orden por columna para arrastrar' : 'Arrastrá para reordenar'">⠿</td>
-              <td>
-                <span class="conn-dot" :class="u.connected ? 'conn-up' : 'conn-down'"
-                      :title="u.connected ? 'Conectado' : 'Desconectado'"></span>
-                <code v-text="u.username"></code>
-                <span class="proto-tag" :class="'proto-' + (u.proto || 'openvpn')"
-                      v-text="(u.proto || 'openvpn') === 'wireguard' ? 'WG' : 'OVPN'"></span>
-              </td>
-              <td>
-                <code v-if="(u.proto || 'openvpn') !== 'wireguard'" v-text="u.password"></code>
-                <span v-else class="muted" title="WireGuard autentica por claves">— claves</span>
-              </td>
-              <td><code v-text="u.ip"></code></td>
-              <td>
+              <td v-for="col in orderedCols" :key="col.id" :class="col.cellClass">
+                <template v-if="col.id === 'username'">
+                  <span class="conn-dot" :class="u.connected ? 'conn-up' : 'conn-down'"
+                        :title="u.connected ? 'Conectado' : 'Desconectado'"></span>
+                  <code v-text="u.username"></code>
+                  <span class="proto-tag" :class="'proto-' + (u.proto || 'openvpn')"
+                        v-text="(u.proto || 'openvpn') === 'wireguard' ? 'WG' : 'OVPN'"></span>
+                </template>
+                <template v-else-if="col.id === 'password'">
+                  <code v-if="(u.proto || 'openvpn') !== 'wireguard'" v-text="u.password"></code>
+                  <span v-else class="muted" title="WireGuard autentica por claves">— claves</span>
+                </template>
+                <template v-else-if="col.id === 'ip'">
+                  <code v-text="u.ip"></code>
+                </template>
+                <template v-else-if="col.id === 'networks'">
                 <div class="nets-row">
                   <ul v-if="u.networks && u.networks.length" class="nets">
                     <li v-for="n in u.networks" :key="n.id">
@@ -227,8 +235,8 @@
                   <span v-else class="muted">—</span>
                   <button type="button" class="btn small" @click="openNetModal(u)">+ Red</button>
                 </div>
-              </td>
-              <td class="desc-cell">
+                </template>
+                <template v-else-if="col.id === 'description'">
                 <form v-if="editDesc['u'+u.id]"
                       :action="'/tenants/' + tenantName + '/users/' + u.id + '/description'"
                       method="post" class="desc-form">
@@ -241,8 +249,8 @@
                         @click="toggleDesc('u'+u.id)" v-text="u.description"></span>
                   <button v-else type="button" class="btn-link" @click="toggleDesc('u'+u.id)">+ descripción</button>
                 </template>
-              </td>
-              <td class="mk-cell">
+                </template>
+                <template v-else-if="col.id === 'connect'">
                 <details v-for="(snippet, key) in u.mikrotik" :key="key" class="mk-ver">
                   <summary v-text="key === 'v6' ? 'RouterOS v6' : 'RouterOS v7+'"></summary>
                   <pre class="mk" v-text="snippet"></pre>
@@ -258,6 +266,7 @@
                   <pre class="mk" v-text="u.wg_conf"></pre>
                   <button type="button" class="btn small" @click="copy($event, u.wg_conf)">Copiar</button>
                 </details>
+                </template>
               </td>
               <td>
                 <form :action="'/tenants/' + tenantName + '/users/' + u.id + '/delete'"
@@ -438,6 +447,52 @@ window.addEventListener('DOMContentLoaded', () => {
       const sortKey = ref(null);
       const sortDir = ref(1);
       const dragging = ref(false);
+      // --- Orden de columnas (arrastrable, persistente en localStorage) ---
+      const COLS = [
+        { id: 'username',    label: 'Usuario',       sort: 'username',    cellClass: '' },
+        { id: 'password',    label: 'Clave',         sort: null,          cellClass: '' },
+        { id: 'ip',          label: 'IP VPN',        sort: 'ip',          cellClass: '' },
+        { id: 'networks',    label: 'Redes cliente', sort: null,          cellClass: '' },
+        { id: 'description', label: 'Descripción',   sort: 'description', cellClass: 'desc-cell' },
+        { id: 'connect',     label: 'Conectar',      sort: null,          cellClass: 'mk-cell' },
+      ];
+      const COL_KEY = 'mm_cols_tenant_users';
+      const DEFAULT_COL_IDS = COLS.map(c => c.id);
+      function loadColOrder() {
+        try {
+          const saved = JSON.parse(localStorage.getItem(COL_KEY) || 'null');
+          if (Array.isArray(saved)) {
+            const valid = saved.filter(id => DEFAULT_COL_IDS.includes(id));
+            // completar los que falten (p.ej. si se agregó una columna nueva)
+            for (const id of DEFAULT_COL_IDS) if (!valid.includes(id)) valid.push(id);
+            return valid;
+          }
+        } catch (e) {}
+        return DEFAULT_COL_IDS.slice();
+      }
+      const colOrder = ref(loadColOrder());
+      const orderedCols = computed(() => colOrder.value.map(id => COLS.find(c => c.id === id)).filter(Boolean));
+      let colDragFrom = null;
+      function onColDragStart(id, ev) {
+        colDragFrom = id;
+        if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move';
+      }
+      function onColDragOver(ev) { ev.preventDefault(); }
+      function onColDrop(id) {
+        if (!colDragFrom || colDragFrom === id) { colDragFrom = null; return; }
+        const arr = colOrder.value.slice();
+        const from = arr.indexOf(colDragFrom), to = arr.indexOf(id);
+        if (from < 0 || to < 0) { colDragFrom = null; return; }
+        arr.splice(from, 1);
+        arr.splice(to, 0, colDragFrom);
+        colOrder.value = arr;
+        try { localStorage.setItem(COL_KEY, JSON.stringify(arr)); } catch (e) {}
+        colDragFrom = null;
+      }
+      function resetColOrder() {
+        colOrder.value = DEFAULT_COL_IDS.slice();
+        try { localStorage.removeItem(COL_KEY); } catch (e) {}
+      }
       let dragFrom = -1;
       const displayUsers = computed(() => {
         if (!sortKey.value) return users.value;
@@ -553,7 +608,7 @@ window.addEventListener('DOMContentLoaded', () => {
         if (inflight) inflight.abort();
       });
 
-      return { loading, error, role, tenantName, tenant, users, netModal, cidrs, editDesc, toggleDesc, sortKey, sortDir, displayUsers, sortBy, clearSort, sortArrow, dragging, onDragStart, onDragOver, onDrop, addCidrField, openNetModal, closeNetModal, confirmUser, confirmNet, confirmDelete, copy };
+      return { loading, error, role, tenantName, tenant, users, netModal, cidrs, editDesc, toggleDesc, sortKey, sortDir, displayUsers, sortBy, clearSort, sortArrow, dragging, onDragStart, onDragOver, onDrop, addCidrField, openNetModal, closeNetModal, confirmUser, confirmNet, confirmDelete, copy, orderedCols, onColDragStart, onColDragOver, onColDrop, resetColOrder };
     },
     delimiters: ['[[', ']]'],
   }).mount('#tenant-app');
@@ -566,6 +621,9 @@ window.addEventListener('DOMContentLoaded', () => {
   .nets-row .nets { margin: 0; }
   .desc-cell { max-width: 16em; }
   .sortable { cursor: pointer; user-select: none; }
+  .col-draggable { cursor: grab; }
+  .col-draggable:active { cursor: grabbing; }
+  .col-grip { color: #c0c4cc; margin-right: 4px; cursor: grab; user-select: none; font-size: .85em; }
   .drag-handle { cursor: grab; color: #9ca3af; padding: 0 4px; }
   .drag-th { width: 1.5em; }
   .row-draggable { cursor: grab; }
