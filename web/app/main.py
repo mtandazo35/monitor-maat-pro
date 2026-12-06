@@ -752,6 +752,38 @@ def set_network_description(
     return RedirectResponse(f"/tenants/{name}", status_code=303)
 
 
+@app.post("/tenants/{name}/users/reorder")
+async def reorder_vpn_users_endpoint(
+    request: Request,
+    name: str,
+    user: dict = Depends(current_user),
+):
+    tenant = svc.get_tenant(name)
+    if not tenant:
+        raise HTTPException(404)
+    _require_tenant_access(user, tenant)
+    data = await request.json()
+    ids = data.get("order") or []
+    svc.reorder_vpn_users(tenant["id"], ids)
+    events.log("vpn_users_reordered", "tenant", actor=user, tenant=tenant,
+               details=f"n={len(ids)}", ip=_client_ip(request))
+    return JSONResponse({"ok": True})
+
+
+@app.post("/tenants/reorder")
+async def reorder_tenants_endpoint(
+    request: Request,
+    user: dict = Depends(current_user),
+):
+    data = await request.json()
+    ids = data.get("order") or []
+    owner_id = None if user["role"] == "admin" else user["id"]
+    svc.reorder_tenants(ids, owner_id=owner_id)
+    events.log("tenants_reordered", "tenant", actor=user, details=f"n={len(ids)}",
+               ip=_client_ip(request))
+    return JSONResponse({"ok": True})
+
+
 @app.post("/tenants/{name}/restart")
 def restart_tenant(request: Request, name: str, user: dict = Depends(current_user)):
     tenant = svc.get_tenant(name)

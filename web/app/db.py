@@ -173,12 +173,19 @@ def init_db() -> None:
             )
         if "description" not in vucols:
             con.execute("ALTER TABLE vpn_users ADD COLUMN description TEXT")
+        if "position" not in vucols:
+            con.execute("ALTER TABLE vpn_users ADD COLUMN position INTEGER")
+            con.execute("UPDATE vpn_users SET position = id WHERE position IS NULL")
         for col in ("wg_priv", "wg_pub", "wg_psk"):
             if col not in vucols:
                 con.execute(f"ALTER TABLE vpn_users ADD COLUMN {col} TEXT")
         vncols = [r[1] for r in con.execute("PRAGMA table_info(vpn_networks)").fetchall()]
         if "description" not in vncols:
             con.execute("ALTER TABLE vpn_networks ADD COLUMN description TEXT")
+        tcols = [r[1] for r in con.execute("PRAGMA table_info(tenants)").fetchall()]
+        if "position" not in tcols:
+            con.execute("ALTER TABLE tenants ADD COLUMN position INTEGER")
+            con.execute("UPDATE tenants SET position = slot WHERE position IS NULL")
 
         # Migración: agregar email + must_change_password a users existentes
         ucols = [r[1] for r in con.execute("PRAGMA table_info(users)").fetchall()]

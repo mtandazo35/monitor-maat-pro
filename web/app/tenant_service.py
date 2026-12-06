@@ -151,7 +151,7 @@ def list_tenants(
     sql = (
         "SELECT t.*, u.username AS owner_username, u.company_name AS owner_company "
         "FROM tenants t LEFT JOIN users u ON u.id = t.owner_id"
-        + where_sql + " ORDER BY t.slot"
+        + where_sql + " ORDER BY COALESCE(t.position, t.slot), t.slot"
     )
     if limit is not None:
         sql += " LIMIT ? OFFSET ?"
@@ -172,6 +172,19 @@ def set_owner(name: str, owner_id: Optional[int]) -> None:
     """Reasigna el dueño de un tenant (para pasar a un cliente los que creó un admin)."""
     with connect() as con:
         con.execute("UPDATE tenants SET owner_id = ? WHERE name = ?", (owner_id, name))
+
+
+def reorder_tenants(ids: list, owner_id: Optional[int] = None) -> None:
+    """Reescribe el orden manual de tenants, limitándolo al dueño si corresponde."""
+    with connect() as con:
+        for pos, tid in enumerate(ids):
+            if owner_id is None:
+                con.execute("UPDATE tenants SET position = ? WHERE id = ?", (pos, int(tid)))
+            else:
+                con.execute(
+                    "UPDATE tenants SET position = ? WHERE id = ? AND owner_id = ?",
+                    (pos, int(tid), owner_id),
+                )
 
 
 def list_assignable_tenants() -> list[dict]:
@@ -780,10 +793,20 @@ def _decrypt_user(d: dict) -> dict:
 def list_vpn_users(tenant_id: int) -> list[dict]:
     with connect() as con:
         rows = con.execute(
-            "SELECT * FROM vpn_users WHERE tenant_id = ? ORDER BY id",
+            "SELECT * FROM vpn_users WHERE tenant_id = ? ORDER BY COALESCE(position, id), id",
             (tenant_id,),
         ).fetchall()
     return [_decrypt_user(dict(r)) for r in rows]
+
+
+def reorder_vpn_users(tenant_id: int, ids: list) -> None:
+    """Reescribe el orden manual solo entre usuarios VPN de ese tenant."""
+    with connect() as con:
+        for pos, uid in enumerate(ids):
+            con.execute(
+                "UPDATE vpn_users SET position = ? WHERE id = ? AND tenant_id = ?",
+                (pos, int(uid), tenant_id),
+            )
 
 
 # Un peer WireGuard se considera CONECTADO si tuvo handshake en los últimos N seg.
