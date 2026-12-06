@@ -27,6 +27,7 @@
     <table class="tbl">
       <thead>
         <tr>
+          <th class="drag-th"></th>
           <th>Nombre</th>
           <th>Dominio</th>
           <th v-if="role === 'admin'">Empresa</th>
@@ -36,7 +37,7 @@
       </thead>
       <tbody>
         <tr v-for="n in 4" :key="n">
-          <td v-for="c in (role === 'admin' ? 11 : 10)" :key="c"><span class="sk-inline" style="min-width:5em"></span></td>
+          <td v-for="c in (role === 'admin' ? 12 : 11)" :key="c"><span class="sk-inline" style="min-width:5em"></span></td>
         </tr>
       </tbody>
     </table>
@@ -50,25 +51,33 @@
   </div>
 
   <template v-if="!loading && tenants.length > 0">
+    <div v-if="sortKey" class="row" style="margin:4px 0">
+      <button type="button" class="btn small" @click="clearSort">↕ Orden manual</button>
+    </div>
     <div class="desktop-only tbl-wrap">
       <table class="tbl">
         <thead>
           <tr>
-            <th>Nombre</th>
+            <th class="drag-th"></th>
+            <th class="sortable" @click="sortBy('name')">Nombre<span v-text="sortArrow('name')"></span></th>
             <th>Dominio</th>
             <th v-if="role === 'admin'">Empresa</th>
-            <th>Slot</th>
+            <th class="sortable" @click="sortBy('slot')">Slot<span v-text="sortArrow('slot')"></span></th>
             <th>VPN</th>
             <th>Kuma</th>
             <th>Subred VPN</th>
             <th>OpenVPN</th>
             <th>Kuma</th>
-            <th>IP pública</th>
+            <th class="sortable" @click="sortBy('public_ip')">IP pública<span v-text="sortArrow('public_ip')"></span></th>
             <th></th>
           </tr>
         </thead>
         <tbody>
-          <tr v-for="t in tenants" :key="t.name">
+          <tr v-for="(t, i) in displayTenants" :key="t.name"
+              :draggable="!sortKey" @dragstart="onDragStart(i, $event)"
+              @dragover="onDragOver" @drop="onDrop(i)"
+              :class="{ 'row-draggable': !sortKey }">
+            <td class="drag-handle" :title="sortKey ? 'Quitá el orden por columna para arrastrar' : 'Arrastrá para reordenar'">⠿</td>
             <td><a :href="'/tenants/' + t.name"><strong v-text="t.name"></strong></a></td>
             <td>
               <a v-if="t.domain" :href="'https://' + t.domain" target="_blank" rel="noopener" v-text="t.domain"></a>
@@ -92,8 +101,11 @@
     </div>
 
     <div class="mobile-only tenant-cards">
-      <article v-for="t in tenants" :key="t.name" class="tenant-card">
+      <article v-for="(t, i) in displayTenants" :key="t.name" class="tenant-card"
+               :draggable="!sortKey" @dragstart="onDragStart(i, $event)"
+               @dragover="onDragOver" @drop="onDrop(i)">
         <div class="tenant-card-head">
+          <span class="drag-handle" title="Arrastrá para reordenar">⠿</span>
           <a :href="'/tenants/' + t.name" class="tenant-card-name" v-text="t.name"></a>
           <span class="muted">slot <span v-text="t.slot"></span></span>
         </div>
@@ -180,6 +192,49 @@ window.addEventListener('DOMContentLoaded', () => {
       const total = ref(0);
       const totalPages = ref(1);
       const pageSizes = PAGE_SIZES;
+      const sortKey = ref(null);
+      const sortDir = ref(1);
+      const dragging = ref(false);
+      let dragFrom = -1;
+      const displayTenants = computed(() => {
+        if (!sortKey.value) return tenants.value;
+        const k = sortKey.value, d = sortDir.value;
+        return [...tenants.value].sort((a, b) => {
+          let va = a[k], vb = b[k];
+          if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * d;
+          va = (va ?? '').toString().toLowerCase();
+          vb = (vb ?? '').toString().toLowerCase();
+          return va < vb ? -d : va > vb ? d : 0;
+        });
+      });
+      function sortBy(k) {
+        if (sortKey.value === k) sortDir.value = -sortDir.value;
+        else { sortKey.value = k; sortDir.value = 1; }
+      }
+      function clearSort() { sortKey.value = null; }
+      function sortArrow(k) { return sortKey.value === k ? (sortDir.value === 1 ? ' ▲' : ' ▼') : ''; }
+      function onDragStart(i, ev) {
+        if (sortKey.value) { ev.preventDefault(); return; }
+        dragging.value = true; dragFrom = i;
+        if (ev.dataTransfer) ev.dataTransfer.effectAllowed = 'move';
+      }
+      function onDragOver(ev) { ev.preventDefault(); }
+      async function onDrop(i) {
+        if (dragFrom < 0 || dragFrom === i) { dragging.value = false; return; }
+        const arr = tenants.value.slice();
+        const moved = arr.splice(dragFrom, 1)[0];
+        arr.splice(i, 0, moved);
+        tenants.value = arr;
+        dragFrom = -1; dragging.value = false;
+        const start = (page.value - 1) * pageSize.value;
+        try {
+          await fetch('/tenants/reorder', {
+            method: 'POST', credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ order: tenants.value.map(t => t.id), start }),
+          });
+        } catch (e) {}
+      }
 
       let timer = null;
       let inflight = null;
@@ -187,6 +242,7 @@ window.addEventListener('DOMContentLoaded', () => {
 
       async function fetchData() {
         if (document.hidden) return;
+        if (dragging.value) return;
         if (inflight) inflight.abort();
         inflight = new AbortController();
         const params = new URLSearchParams();
@@ -281,6 +337,8 @@ window.addEventListener('DOMContentLoaded', () => {
         loading, error, role, q, tenants, quota, onSearch, clearSearch, kumaShort,
         page, pageSize, pageSizes, total, totalPages,
         goPage, onPageSize, rangeFrom, rangeTo,
+        displayTenants, sortKey, sortDir, sortBy, clearSort, sortArrow,
+        dragging, onDragStart, onDragOver, onDrop,
       };
     },
     delimiters: ['[[', ']]'],
@@ -290,6 +348,11 @@ window.addEventListener('DOMContentLoaded', () => {
 
 <style>
   [v-cloak] { visibility: hidden; }
+  .sortable { cursor: pointer; user-select: none; }
+  .drag-handle { cursor: grab; color: #9ca3af; padding: 0 4px; }
+  .drag-th { width: 1.5em; }
+  .row-draggable { cursor: grab; }
+  tr.row-draggable:active { cursor: grabbing; }
   .sk-inline {
     display: inline-block;
     min-height: 1em;
