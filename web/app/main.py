@@ -777,8 +777,9 @@ async def reorder_tenants_endpoint(
 ):
     data = await request.json()
     ids = data.get("order") or []
+    start = int(data.get("start") or 0)
     owner_id = None if user["role"] == "admin" else user["id"]
-    svc.reorder_tenants(ids, owner_id=owner_id)
+    svc.reorder_tenants(ids, owner_id=owner_id, start=start)
     events.log("tenants_reordered", "tenant", actor=user, details=f"n={len(ids)}",
                ip=_client_ip(request))
     return JSONResponse({"ok": True})

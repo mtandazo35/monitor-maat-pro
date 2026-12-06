@@ -174,10 +174,13 @@ def set_owner(name: str, owner_id: Optional[int]) -> None:
         con.execute("UPDATE tenants SET owner_id = ? WHERE name = ?", (owner_id, name))
 
 
-def reorder_tenants(ids: list, owner_id: Optional[int] = None) -> None:
-    """Reescribe el orden manual de tenants, limitándolo al dueño si corresponde."""
+def reorder_tenants(ids: list, owner_id: Optional[int] = None, start: int = 0) -> None:
+    """Reescribe el orden manual de tenants, limitándolo al dueño si corresponde.
+    `start` es el offset de la página (position = start + índice): al reordenar una
+    página con paginación, no pisa las posiciones de las otras páginas."""
     with connect() as con:
-        for pos, tid in enumerate(ids):
+        for i, tid in enumerate(ids):
+            pos = start + i
             if owner_id is None:
                 con.execute("UPDATE tenants SET position = ? WHERE id = ?", (pos, int(tid)))
             else:

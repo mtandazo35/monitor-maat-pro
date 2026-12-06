@@ -85,3 +85,17 @@ def test_position_migration_is_idempotent(base_path):
         }
     assert "position" in user_columns
     assert "position" in tenant_columns
+
+
+def test_reorder_tenants_with_start_offset_no_pisa_otras_paginas(base_path):
+    """position = start + indice: reordenar la 'pagina 2' no pisa la 'pagina 1'."""
+    a = _insert_tenant("t-a", 1)
+    b = _insert_tenant("t-b", 2)
+    c = _insert_tenant("t-c", 3)
+    d = _insert_tenant("t-d", 4)
+    # Pagina 1 (offset 0): [a, b]
+    ts.reorder_tenants([a, b], start=0)
+    # Pagina 2 (offset 2): [d, c]  -> posiciones 2 y 3, no 0 y 1
+    ts.reorder_tenants([d, c], start=2)
+    orden = [t["name"] for t in ts.list_tenants()]
+    assert orden == ["t-a", "t-b", "t-d", "t-c"]
